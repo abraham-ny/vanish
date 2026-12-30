@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Chats are temporary and anonymous: nothing is backed up to the cloud or copied to a new phone. -->
+<full-backup-content>
+    <exclude domain="database" path="."/>
+    <exclude domain="sharedpref" path="."/>
+</full-backup-content>
