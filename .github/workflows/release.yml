@@ -1,4 +1,4 @@
-# Builds the Vanish click package with Clickable's CI image. Vanish is a pure QML app, so it is
+# Builds the Vanish click package with Clickable's CI image, and the Android APK (android/). Vanish is a pure QML app, so it is
 # architecture-independent: ONE build produces a single vanish_X.Y.Z_all.click. There is no
 # "clickable/ci-20.04-all" image; the amd64 image is used to build it (arch-agnostic builder).
 # Push a tag "vX.Y.Z" (must equal the version in manifest.json.in) to publish a GitHub Release with
@@ -53,16 +53,73 @@ jobs:
           path: dist/*_all.click
           if-no-files-found: error
 
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check version and backend URL
+        env:
+          VANISH_API_URL: ${{ secrets.VANISH_API_URL }}
+        run: ./ci/prepare.sh "${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      # Optional secrets ANDROID_KEYSTORE_BASE64 / _PASSWORD, ANDROID_KEY_ALIAS / _PASSWORD. Without them the
+      # APK is signed with a debug key: it installs, but updating a installed copy needs an uninstall first.
+      - name: Restore signing key
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/vanish.jks"
+            echo "VANISH_KEYSTORE_FILE=$RUNNER_TEMP/vanish.jks" >> "$GITHUB_ENV"
+          else
+            echo "No keystore secret: signing with the debug key."
+          fi
+
+      - name: Unit tests
+        run: gradle --no-daemon -p android :app:testDebugUnitTest
+
+      - name: Build release APK
+        env:
+          VANISH_API_URL: ${{ secrets.VANISH_API_URL }}
+          VANISH_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VANISH_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          VANISH_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: gradle --no-daemon -p android :app:assembleRelease
+
+      - name: Name the APK
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk dist/vanish-android.apk
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apk
+          path: dist/*.apk
+          if-no-files-found: error
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, apk]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: click-all
+          merge-multiple: true
           path: dist
 
       - name: Create release
@@ -70,7 +127,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -l dist
-          gh release create "${{ github.ref_name }}" dist/*.click \
+          gh release create "${{ github.ref_name }}" dist/*.click dist/*.apk \
             --repo "${{ github.repository }}" \
             --title "Vanish ${{ github.ref_name }}" \
             --generate-notes
